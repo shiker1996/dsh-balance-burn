@@ -7,13 +7,16 @@
  * - `POST /api/balance-burn/settings` — validate and persist a settings patch,
  *   then return the recomputed snapshot.
  *
- * The DeepSeek key is resolved per request through the host credential seam
- * and never leaves this process. Local usage comes from the durable session
- * logs under `<DSH_HOME>/sessions`; no billing endpoint is scraped.
+ * Balance comes from DSH's signed-in DeepSeek account when available, then
+ * from `DEEPSEEK_API_KEY` through the host credential seam. Credentials never
+ * leave this process. Local usage comes from the durable session logs under
+ * `<DSH_HOME>/sessions`; no billing endpoint is scraped.
  *
  * @module dsh-balance-burn
  */
 
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { createSnapshotService } from './src/snapshot.js'
 import { resolveDshHome } from './src/settings.js'
 
@@ -45,6 +48,7 @@ export function apply(ctx, config = {}) {
   const service = createSnapshotService({
     home,
     resolveKey: () => resolveCredential(ctx),
+    readAccountBalance: () => readAccountBalance(ctx),
   })
 
   ctx.effect(
@@ -89,6 +93,72 @@ export function apply(ctx, config = {}) {
       }),
     'balance-burn: settings route',
   )
+}
+
+/**
+ * Read the wallet snapshot of DSH's signed-in DeepSeek account.
+ *
+ * The account service is optional: API-key-only hosts and signed-out accounts
+ * answer null/undefined, which lets the balance reader try
+ * `DEEPSEEK_API_KEY` instead. No credential crosses this seam; the service
+ * returns only projected wallet amounts.
+ *
+ * @param {import('@deepseek-ai/cordis').Context} ctx - host plugin context.
+ * @returns {Promise<object | null | undefined>} the account service outcome.
+ */
+async function readAccountBalance(ctx) {
+  try {
+    const account = ctx.get('deepseekAccount')
+    if (account === undefined || typeof account.getBalance !== 'function') return undefined
+    return await account.getBalance(accountClientMetadata())
+  } catch {
+    return { status: 'failed' }
+  }
+}
+
+/**
+ * Client identity the account service derives its Platform headers from.
+ *
+ * @returns {{ version: string, locale: string, timezoneOffsetSeconds: number }} account client metadata.
+ */
+function accountClientMetadata() {
+  const locale = Intl.DateTimeFormat().resolvedOptions().locale
+  return {
+    version: dshClientVersion(),
+    locale: typeof locale === 'string' && locale !== '' ? locale : 'en-US',
+    // Date.getTimezoneOffset is minutes west of UTC; the account API wants seconds east.
+    timezoneOffsetSeconds: -new Date().getTimezoneOffset() * 60,
+  }
+}
+
+/** @type {string | undefined} */
+let cachedClientVersion
+
+/**
+ * Version of the DSH client issuing an account balance query.
+ *
+ * The desktop build may expose it directly; otherwise the installed CLI
+ * package carries it. A final constant keeps the account call well-formed on
+ * hosts that expose neither.
+ *
+ * @returns {string} a non-empty version string.
+ */
+function dshClientVersion() {
+  if (cachedClientVersion !== undefined) return cachedClientVersion
+  const fromEnvironment = process.env.DSH_CLIENT_VERSION?.trim()
+  if (fromEnvironment) return (cachedClientVersion = fromEnvironment)
+  const installDir = process.env.DSH_INSTALL_DIR?.trim()
+  if (installDir) {
+    try {
+      const manifest = JSON.parse(readFileSync(join(installDir, 'package.json'), 'utf8'))
+      if (typeof manifest.version === 'string' && manifest.version !== '') {
+        return (cachedClientVersion = manifest.version)
+      }
+    } catch {
+      // Fall through to the placeholder: balance queries do not depend on an exact build number.
+    }
+  }
+  return (cachedClientVersion = '0.0.0')
 }
 
 /**

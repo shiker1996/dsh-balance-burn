@@ -1,10 +1,16 @@
 /**
  * DeepSeek balance reader.
  *
- * `GET /user/balance` is the only documented, non-scraping source of the
- * account balance. The API key is resolved through the host credential seam at
- * call time and never cached, logged, or returned. A failure is reported as a
- * status, never as a response body or a URL that could quote a key.
+ * Two host-side sources are supported:
+ * - the signed-in DeepSeek account (`deepseekAccount.getBalance`), used by
+ *   DSH's account login, which reports recharge and granted wallets;
+ * - `GET /user/balance` with `DEEPSEEK_API_KEY`, kept for API-key-only setups.
+ *
+ * The account answer is preferred when it is ready; otherwise the API-key
+ * source remains a fallback. Key material is resolved through the host
+ * credential seam at call time and never cached, logged, or returned. A
+ * failure is reported as a status, never as a response body or a URL that
+ * could quote a key.
  *
  * @module dsh-balance-burn/balance
  */
@@ -17,6 +23,7 @@ export const BALANCE_URL = 'https://api.deepseek.com/user/balance'
  *
  * @param {{
  *   resolveKey: () => Promise<string | undefined>,
+ *   readAccountBalance?: () => Promise<object | null | undefined>,
  *   url?: string,
  *   timeoutMs?: number,
  *   fetchImpl?: typeof fetch,
@@ -24,7 +31,13 @@ export const BALANCE_URL = 'https://api.deepseek.com/user/balance'
  * @returns {{ read: (options?: { force?: boolean, now?: number }) => Promise<object> }}
  *   a reader returning `{ status: 'ok' | 'unconfigured' | 'error', ... }`.
  */
-export function createBalanceReader({ resolveKey, url = BALANCE_URL, timeoutMs = 12_000, fetchImpl = fetch }) {
+export function createBalanceReader({
+  resolveKey,
+  readAccountBalance,
+  url = BALANCE_URL,
+  timeoutMs = 12_000,
+  fetchImpl = fetch,
+}) {
   const cacheMs = 30_000
   /** @type {{ at: number, value: object } | undefined} */
   let cache
@@ -43,7 +56,7 @@ export function createBalanceReader({ resolveKey, url = BALANCE_URL, timeoutMs =
     if (options.force !== true && cache !== undefined && now - cache.at < cacheMs) return cache.value
     if (pending !== undefined) return pending
 
-    pending = load({ resolveKey, url, timeoutMs, fetchImpl })
+    pending = load({ resolveKey, readAccountBalance, url, timeoutMs, fetchImpl })
       .then((value) => {
         cache = { at: Date.now(), value }
         return value
@@ -60,20 +73,28 @@ export function createBalanceReader({ resolveKey, url = BALANCE_URL, timeoutMs =
 /**
  * Fetch and normalize one balance reading.
  *
- * @param {{ resolveKey: () => Promise<string | undefined>, url: string, timeoutMs: number, fetchImpl: typeof fetch }} options
- *   transport facts.
+ * @param {{
+ *   resolveKey: () => Promise<string | undefined>,
+ *   readAccountBalance?: () => Promise<object | null | undefined>,
+ *   url: string,
+ *   timeoutMs: number,
+ *   fetchImpl: typeof fetch,
+ * }} options - transport facts.
  * @returns {Promise<object>} the reading.
  */
-async function load({ resolveKey, url, timeoutMs, fetchImpl }) {
+async function load({ resolveKey, readAccountBalance, url, timeoutMs, fetchImpl }) {
   const fetchedAt = new Date().toISOString()
+  const account = await readAccount(readAccountBalance, fetchedAt)
+  if (account !== null && account.status === 'ok') return account
+
   let key
   try {
     key = await resolveKey()
   } catch {
-    return failure('unconfigured', fetchedAt, 'The credential store could not be read.')
+    return account ?? failure('unconfigured', fetchedAt, 'The credential store could not be read.')
   }
   if (typeof key !== 'string' || key.trim() === '') {
-    return failure('unconfigured', fetchedAt, 'No DEEPSEEK_API_KEY is configured.')
+    return account ?? failure('unconfigured', fetchedAt, 'No DeepSeek account sign-in or DEEPSEEK_API_KEY is configured.')
   }
 
   let response
@@ -117,6 +138,89 @@ async function load({ resolveKey, url, timeoutMs, fetchImpl }) {
     fetchedAt,
     error: null,
   }
+}
+
+/**
+ * Ask the optional DSH account source for its wallet snapshot.
+ *
+ * A missing service or a signed-out account is `null`, which lets the API-key
+ * source answer. An account that answered but failed is an error reading; the
+ * caller may still fall back to an API key before surfacing it.
+ *
+ * @param {(() => Promise<object | null | undefined>) | undefined} readAccountBalance - account reader.
+ * @param {string} fetchedAt - ISO attempt time.
+ * @returns {Promise<object | null>} a normalized reading, or null when the account cannot answer.
+ */
+async function readAccount(readAccountBalance, fetchedAt) {
+  if (typeof readAccountBalance !== 'function') return null
+  let outcome
+  try {
+    outcome = await readAccountBalance()
+  } catch {
+    return failure('error', fetchedAt, 'The account balance request failed.')
+  }
+  if (outcome === null || outcome === undefined) return null
+  if (typeof outcome !== 'object' || outcome.status !== 'ready') {
+    return failure('error', fetchedAt, 'The account balance request failed.')
+  }
+
+  const normal = Array.isArray(outcome.value) ? outcome.value : []
+  const bonus = Array.isArray(outcome.bonusWallets) ? outcome.bonusWallets : []
+  const wallets = [...normal, ...bonus].filter(isWallet)
+  if (wallets.length === 0) return failure('error', fetchedAt, 'The account response carried no balance.')
+
+  const currency = wallets.some((wallet) => wallet.currency === 'CNY') ? 'CNY' : wallets[0].currency
+  const toppedUp = sumWallet(normal, currency)
+  const granted = sumWallet(bonus, currency)
+  const total = roundAmount(toppedUp + granted)
+  return {
+    status: 'ok',
+    currency,
+    total,
+    granted,
+    toppedUp,
+    available: total > 0,
+    fetchedAt,
+    error: null,
+  }
+}
+
+/**
+ * @param {unknown} wallet - account service wallet entry.
+ * @returns {boolean} whether the entry carries a usable currency and amount.
+ */
+function isWallet(wallet) {
+  return (
+    wallet !== null &&
+    typeof wallet === 'object' &&
+    typeof wallet.currency === 'string' &&
+    wallet.currency !== '' &&
+    asAmount(wallet.balance) !== null
+  )
+}
+
+/**
+ * @param {unknown[]} wallets - normalized wallet entries.
+ * @param {string} currency - selected currency.
+ * @returns {number} the summed balance in that currency.
+ */
+function sumWallet(wallets, currency) {
+  let total = 0
+  for (const wallet of wallets) {
+    if (!isWallet(wallet) || wallet.currency !== currency) continue
+    total += asAmount(wallet.balance) ?? 0
+  }
+  return roundAmount(total)
+}
+
+/**
+ * Keep summed decimal amounts free of binary floating-point tails.
+ *
+ * @param {number} value - summed amount.
+ * @returns {number} the amount rounded to eight decimal places.
+ */
+function roundAmount(value) {
+  return Math.round(value * 1e8) / 1e8
 }
 
 /**

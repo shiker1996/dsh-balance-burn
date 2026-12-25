@@ -25,6 +25,7 @@ const SNAPSHOT_CACHE_MS = 3_000
  * @param {{
  *   home: string,
  *   resolveKey: () => Promise<string | undefined>,
+ *   readAccountBalance?: () => Promise<object | null | undefined>,
  *   now?: () => number,
  *   sessionsRoot?: string,
  *   fetchImpl?: typeof fetch,
@@ -36,9 +37,16 @@ const SNAPSHOT_CACHE_MS = 3_000
  * }}
  *   the service used by the HTTP routes.
  */
-export function createSnapshotService({ home, resolveKey, now = () => Date.now(), sessionsRoot, fetchImpl = fetch }) {
+export function createSnapshotService({
+  home,
+  resolveKey,
+  readAccountBalance,
+  now = () => Date.now(),
+  sessionsRoot,
+  fetchImpl = fetch,
+}) {
   const usageStore = createUsageStore({ root: sessionsRoot ?? join(home, 'sessions'), now })
-  const balanceReader = createBalanceReader({ resolveKey, fetchImpl })
+  const balanceReader = createBalanceReader({ resolveKey, readAccountBalance, fetchImpl })
   const ledger = createBalanceLedger({ home })
   /** @type {{ at: number, report: object } | undefined} */
   let cached

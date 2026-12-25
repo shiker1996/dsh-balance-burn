@@ -54,7 +54,7 @@ window.__ModuleLoader__.load({
       range: '区间',
       method: '口径：最低 = 余额 ÷ max(r7, r30)，最长 = 余额 ÷ min(r7, r30)；主速率取近 {days}×24 小时；无数据日不计入。',
       balanceError: '无法读取余额：{reason}',
-      unconfigured: '未配置 DEEPSEEK_API_KEY，仅显示本机消耗。',
+      unconfigured: '未登录 DeepSeek 账号且未配置 DEEPSEEK_API_KEY，仅显示本机消耗。',
       currencyMismatch: '余额币种为 {currency}，与单价表（人民币）不一致，无法折算天数。',
       ratesTitle: '速率',
       window: '口径',
@@ -123,7 +123,7 @@ window.__ModuleLoader__.load({
       output: '输出',
       settingsHint: '修改即时生效；单价表只读，用于对账。',
       confirmReset: '恢复默认设置？',
-      toAccount: '余额来自 DeepSeek `/user/balance`，不抓取平台账单。',
+      toAccount: '余额来自 DSH 已登录的 DeepSeek 账号钱包（未登录时回退到 `DEEPSEEK_API_KEY` 的 `/user/balance`），不抓取平台账单。',
     }
 
     const en = {
@@ -163,7 +163,7 @@ window.__ModuleLoader__.load({
       range: 'Range',
       method: 'Method: minimum = balance ÷ max(r7, r30), maximum = balance ÷ min(r7, r30); the primary rate uses the last {days}×24h; days without data are excluded.',
       balanceError: 'Could not read the balance: {reason}',
-      unconfigured: 'DEEPSEEK_API_KEY is not configured; local usage only.',
+      unconfigured: 'Not signed in to a DeepSeek account and DEEPSEEK_API_KEY is not configured; local usage only.',
       currencyMismatch: 'The balance is in {currency} while the price table is in CNY, so days cannot be derived.',
       ratesTitle: 'Rates',
       window: 'Window',
@@ -232,7 +232,7 @@ window.__ModuleLoader__.load({
       output: 'output',
       settingsHint: 'Changes apply immediately; the price table is read-only and shown for reconciliation.',
       confirmReset: 'Reset all settings to defaults?',
-      toAccount: 'The balance comes from DeepSeek `/user/balance`; platform bills are never scraped.',
+      toAccount: 'The balance comes from the signed-in DeepSeek account wallet (falling back to `/user/balance` with `DEEPSEEK_API_KEY`); platform bills are never scraped.',
     }
 
     const CSS = `

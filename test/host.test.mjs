@@ -8,7 +8,7 @@ import { makeHome, usageEvent, writeSession } from './helpers.mjs'
 
 const NOW = Date.parse('2026-11-12T12:00:00+08:00')
 
-function fakeContext() {
+function fakeContext(services = {}) {
   const routes = new Map()
   const ctx = {
     effect(fn) {
@@ -22,8 +22,8 @@ function fakeContext() {
         },
       },
     },
-    get() {
-      return undefined
+    get(name) {
+      return services[name]
     },
   }
   return { ctx, routes }
@@ -124,6 +124,53 @@ test('a corrupt body and an empty home still answer deterministically', async ()
     assert.equal(body.daily.length, 30)
     assert.equal(body.daily.every((day) => day.hasData === false), true)
   } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('a signed-in DSH account supplies the balance when no API key is configured', async () => {
+  const home = await makeHome()
+  const previousFetch = globalThis.fetch
+  const previousKey = process.env.DEEPSEEK_API_KEY
+  try {
+    delete process.env.DEEPSEEK_API_KEY
+    globalThis.fetch = async () => {
+      throw new Error('the API-key endpoint must not be called for a signed-in account')
+    }
+    const metadataCalls = []
+    const { ctx, routes } = fakeContext({
+      deepseekAccount: {
+        async getBalance(client) {
+          metadataCalls.push(client)
+          return {
+            status: 'ready',
+            value: [{ currency: 'CNY', balance: '98.73000000' }],
+            bonusWallets: [],
+          }
+        },
+      },
+    })
+    apply(ctx, { dshHome: home })
+
+    const route = routes.get(`GET ${SNAPSHOT_ROUTE}`)
+    const response = await route.fetch(jsonRequest(`http://localhost${SNAPSHOT_ROUTE}`))
+    assert.equal(response.status, 200)
+    const body = await response.json()
+    assert.equal(body.balance.status, 'ok')
+    assert.equal(body.balance.currency, 'CNY')
+    assert.equal(body.balance.total, 98.73)
+    assert.equal(body.balance.toppedUp, 98.73)
+    assert.equal(body.balance.granted, 0)
+    assert.equal(body.balance.available, true)
+    assert.equal(metadataCalls.length, 1)
+    assert.equal(typeof metadataCalls[0].version, 'string')
+    assert.notEqual(metadataCalls[0].version, '')
+    assert.equal(typeof metadataCalls[0].locale, 'string')
+    assert.equal(typeof metadataCalls[0].timezoneOffsetSeconds, 'number')
+  } finally {
+    globalThis.fetch = previousFetch
+    if (previousKey === undefined) delete process.env.DEEPSEEK_API_KEY
+    else process.env.DEEPSEEK_API_KEY = previousKey
     await rm(home, { recursive: true, force: true })
   }
 })

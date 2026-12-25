@@ -44,10 +44,12 @@
                         ~/.dsh/sessions/**/session.v4.jsonl.zstd ───┤ 只读
                         ~/.dsh/storages/balance-burn/settings.json ─┤ 读写
                         ~/.dsh/storages/balance-burn/balance-history.json ─┤ 读写
-                        api.deepseek.com/user/balance ──────────────┘ 密钥仅宿主
+                        DSH 账号钱包 / api.deepseek.com/user/balance ─┘ 凭据仅宿主
 ```
 
-**为什么数字都在宿主算**：密钥只在宿主；日志在本地磁盘；聚合与计价是纯函数，可以在无浏览器、无网络的环境里单测。浏览器只做展示与输入，避免同一套口径在两端各写一遍。
+**为什么数字都在宿主算**：密钥与账号令牌只在宿主；日志在本地磁盘；聚合与计价是纯函数，可以在无浏览器、无网络的环境里单测。浏览器只做展示与输入，避免同一套口径在两端各写一遍。
+
+**余额来源**：DSH 0.3 起默认模型走内置 DeepSeek 账号登录，余额只存在于账号钱包里，旧的 `DEEPSEEK_API_KEY` 未必还在。插件先调用宿主 `deepseekAccount.getBalance()`（充值钱包记入 `toppedUp`、赠金钱包记入 `granted`，同币种合计为 `total`，优先 CNY），未登录或未挂载账号服务时再回退到 `DEEPSEEK_API_KEY` 的 `GET /user/balance`。两条路径都不把令牌交给浏览器；账号查询失败且没有 API Key 时报 `error`，不伪造 0 余额。
 
 **为什么两个 HTTP 路由而不是 IPC**：与 `dsh-quota-bar` 相同的做法，走宿主 `ctx.connection.fetch.register`。好处是浏览器刷新、多标签页共享同一份宿主缓存，且不新增远程方法注册面。
 
@@ -57,18 +59,18 @@
 
 | 文件 | 职责 | 测试 |
 | --- | --- | --- |
-| `index.js` | 宿主入口：注册两条路由、解析凭据、参数校验 | `test/host.test.mjs` |
+| `index.js` | 宿主入口：注册两条路由、解析账号/API Key 凭据、参数校验 | `test/host.test.mjs` |
 | `client.js` | 底栏、浮层、设置页；zh/en 字典；轮询 | `test/client.test.mjs`（渲染冒烟 + 字典一致性） |
 | `src/zstd-frames.js` | Zstandard 多帧容器扫描与逐帧解码 | `test/zstd-frames.test.mjs` |
 | `src/usage-store.js` | 遍历会话日志、解析 usage、按文件缓存、去重 | `test/usage-store.test.mjs` |
 | `src/pricing.js` | 单价表、峰谷判定、单次计价、未定价模型 | `test/pricing.test.mjs` |
 | `src/metrics.js` | 窗口、对比、每日序列、预测与建议 | `test/metrics.test.mjs` |
-| `src/balance.js` | `/user/balance` 读取与规范化 | `test/snapshot.test.mjs` |
+| `src/balance.js` | DSH 账号钱包优先、`/user/balance` 回退的余额读取与规范化 | `test/account-balance.test.mjs`、`test/snapshot.test.mjs` |
 | `src/balance-history.js` | 每日余额快照与账号口径差值 | `test/balance-history.test.mjs` |
 | `src/settings.js` | 配置校验、原子持久化、DSH home 解析 | `test/settings.test.mjs` |
 | `src/snapshot.js` | 组装快照、三级缓存、设置写入 | `test/snapshot.test.mjs` |
 
-单测共 53 条，`npm test` 全绿。
+单测共 63 条，`npm test` 全绿。
 
 ---
 
